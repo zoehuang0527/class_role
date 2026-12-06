@@ -119,6 +119,8 @@ main { padding-block: 30px 56px; }
 .panel-header h2 { font-size: 1.27rem; line-height: 1.35; letter-spacing: .02em; }
 .panel-header p { margin-top: 5px; color: var(--muted); font-size: .875rem; }
 .roster-tools { display: flex; align-items: center; gap: 9px; }
+.roster-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 23px 14px; }
+.roster-actions .muted { font-size: .875rem; }
 .search-box { position: relative; display: flex; align-items: center; }
 .search-icon { position: absolute; left: 13px; width: 11px; height: 11px; border: 1.5px solid #647a6b; border-radius: 50%; pointer-events: none; }
 .search-icon::after { content: ""; position: absolute; top: 8px; left: 8px; width: 5px; height: 1.5px; background: #647a6b; transform: rotate(45deg); transform-origin: left; }
@@ -186,7 +188,7 @@ tbody tr:hover { background: #f7faf7; }
 .role-item {
   min-width: 0;
   display: grid;
-  grid-template-columns: minmax(0, .8fr) minmax(115px, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
   padding: 10px 11px;
@@ -196,14 +198,22 @@ tbody tr:hover { background: #f7faf7; }
 }
 .role-item.is-assigned { background: #eef6ed; border-color: #d4e6d7; }
 .role-name { font-size: .875rem; font-weight: 700; overflow-wrap: anywhere; }
-.role-item select { width: 100%; }
+.role-item select { grid-column: 1 / -1; width: 100%; }
 
 dialog { width: min(410px, calc(100% - 32px)); max-height: calc(100% - 32px); border: 1px solid var(--line); border-radius: 14px; padding: 23px; color: inherit; }
 dialog::backdrop { background: #14271d80; }
 dialog h2 { font-size: 1.25rem; margin-bottom: 18px; }
 dialog label { display: grid; gap: 7px; margin: 12px 0; font-size: .9375rem; font-weight: 700; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.danger-outline { margin-right: auto; color: #8d2626; background: #fff; border-color: #e8c6c6; }
+.danger-outline:hover:not(:disabled) { background: #fff3f3; }
+.danger { color: #fff; background: #8d2626; }
+.danger:hover:not(:disabled) { background: #731d1d; }
 .form-error { color: #902a2a; font-size: .875rem; }
+#roster-dialog { width: min(520px, calc(100% - 32px)); }
+#roster-help { font-size: .9375rem; line-height: 1.6; }
+#roster-text { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; font: inherit; font-weight: 400; }
+#roster-file { width: 100%; }
 
 @media (max-width: 900px) {
   .roles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -215,7 +225,7 @@ dialog label { display: grid; gap: 7px; margin: 12px 0; font-size: .9375rem; fon
   .metrics div { min-width: 0; padding: 10px; }
   .metrics dd { font-size: 1.55rem; }
   .panel-header { align-items: flex-start; flex-wrap: wrap; padding: 16px; }
-  .panel-footer, .category-tabs { padding-inline: 16px; }
+  .panel-footer, .category-tabs, .roster-actions { padding-inline: 16px; }
   .roles { padding-inline: 16px; }
 }
 @media (max-width: 520px) {

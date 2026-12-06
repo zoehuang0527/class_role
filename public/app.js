@@ -1,15 +1,26 @@
-import { addRole, categories, emptyBoard, listRoles, seats, setAssignment, setName } from './board.js';
+import {
+  addRole, BoardInputError, categories, deleteRole, emptyBoard, groupAssignments,
+  listRoles, renameRole, seats, setAssignment, setName,
+} from './board.js';
 import { connectFirebase } from './firebase.js';
+import { csvNames, maximumCsvBytes, pastedNames, rosterCsv } from './roster-csv.js';
 
 const byId = (id) => document.getElementById(id);
 const localKey = 'class-role-board.v1';
 const dialog = byId('edit-dialog');
 const editName = byId('edit-name');
 const authButton = byId('auth-button');
+const rosterDialog = byId('roster-dialog');
+const rosterFile = byId('roster-file');
+const rosterText = byId('roster-text');
+const saveRoster = byId('save-roster');
 
 let board = emptyBoard();
 let activeCategory = 'officers';
 let editingSeat = null;
+let editingRole = null;
+let confirmingDeletion = false;
+let rosterMode;
 let mode = 'connecting';
 let firebase;
 let user;
@@ -37,9 +48,11 @@ function canEdit() {
 
 function updateControls() {
   const disabled = !canEdit();
-  for (const control of document.querySelectorAll('#add-role, #roles select, #students button')) {
+  const editControls = '#add-role, #roles :is(select, button), #students button, #paste-roster, #import-roster';
+  for (const control of document.querySelectorAll(editControls)) {
     control.disabled = disabled;
   }
+  byId('export-roster').disabled = disabled;
   authButton.disabled = signing || saving;
 }
 
@@ -50,10 +63,7 @@ function studentLabel(seat) {
 function renderRoster(roles = listRoles(board)) {
   const search = byId('search').value.trim().normalize('NFKC').toLowerCase();
   const filter = byId('roster-filter').value;
-  const grouped = new Map(seats.map((seat) => [seat, { officers: [], helpers: [] }]));
-  for (const role of roles) {
-    grouped.get(board.assignments[role.id])?.[role.category].push(role.name);
-  }
+  const grouped = groupAssignments(board, roles);
 
   const rows = [];
   let assigned = 0;
@@ -112,7 +122,12 @@ function renderRoles(roles) {
     byId(category + '-count').textContent = completed + ' / ' + group.length;
   }
 
-  byId('roles').replaceChildren(...roles.filter((role) => role.category === activeCategory).map((role) => {
+  const visibleRoles = roles.filter((role) => role.category === activeCategory);
+  if (!visibleRoles.length) {
+    byId('roles').replaceChildren(element('p', 'muted', '這個類別目前沒有職務。'));
+    return;
+  }
+  byId('roles').replaceChildren(...visibleRoles.map((role) => {
     const item = element('div', 'role-item');
     const label = element('label', 'role-name', role.name);
     label.htmlFor = 'role-' + role.id;
@@ -123,7 +138,13 @@ function renderRoles(roles) {
     select.append(new Option('未分配', ''), ...seats.map((seat) => new Option(studentLabel(seat), seat)));
     select.value = board.assignments[role.id] || '';
     item.classList.toggle('is-assigned', Boolean(select.value));
-    item.append(label, select);
+    const edit = element('button', 'text-button', '編輯');
+    edit.type = 'button';
+    edit.id = 'edit-role-' + role.id;
+    edit.dataset.editRole = role.id;
+    edit.disabled = !canEdit();
+    edit.setAttribute('aria-label', '編輯職務 ' + role.name);
+    item.append(label, edit, select);
     return item;
   }));
 }
@@ -135,7 +156,7 @@ function render() {
   renderRoles(roles);
   updateControls();
 
-  if (focus?.dataset.role) byId(focus.id)?.focus({ preventScroll: true });
+  if (focus?.dataset.role || focus?.dataset.editRole) byId(focus.id)?.focus({ preventScroll: true });
   if (focus?.dataset.seat) {
     byId('students').querySelector('[data-seat="' + focus.dataset.seat + '"]')?.focus({ preventScroll: true });
   }
@@ -184,31 +205,122 @@ async function saveChange(change) {
   }
 }
 
-function openEditor(seat = null) {
+function showDeleteConfirmation(confirming) {
+  confirmingDeletion = confirming;
+  byId('name-field').hidden = confirming;
+  byId('delete-role').hidden = confirming || !editingRole;
+  const save = byId('save-edit');
+  save.textContent = confirming ? '確認刪除' : '儲存';
+  save.classList.toggle('primary', !confirming);
+  save.classList.toggle('danger', confirming);
+  editName.required = !confirming && !editingSeat;
+  if (confirming) {
+    byId('dialog-title').textContent = '刪除職務';
+    message('delete-description', '確定刪除「' + editingRole.name + '」？這項職務的指派也會一併取消。');
+    byId('cancel-edit').focus();
+  } else {
+    message('delete-description', '');
+  }
+  message('form-error', '');
+}
+
+function openEditor({ seat = null, role = null } = {}) {
   if (!canEdit()) return;
   editingSeat = seat;
-  byId('dialog-title').textContent = seat ? '編輯 ' + seat + ' 號學生姓名' : '新增職務';
+  editingRole = role;
+  showDeleteConfirmation(false);
+  byId('dialog-title').textContent = seat ? '編輯 ' + seat + ' 號學生姓名' : role ? '編輯職務' : '新增職務';
   byId('field-label').textContent = seat ? '學生姓名' : '職務名稱';
-  byId('category-field').hidden = Boolean(seat);
+  byId('category-field').hidden = Boolean(seat || role);
   byId('role-category').value = activeCategory;
-  editName.required = !seat;
-  editName.value = seat ? board.names[seat] || '' : '';
+  editName.value = seat ? board.names[seat] || '' : role?.name || '';
   editName.placeholder = seat ? '輸入學生姓名' : '例如「攝影」';
-  message('form-error', '');
   dialog.showModal();
   editName.focus();
+}
+
+function openRosterEditor(source) {
+  if (!canEdit()) return;
+  rosterMode = source;
+  byId('roster-form').reset();
+  byId('roster-dialog-title').textContent = source === 'paste' ? '整班貼上' : '匯入 CSV';
+  const formats = source === 'paste'
+    ? '每行一個姓名，從 1 號開始。也可以從試算表貼上「座號、姓名」兩欄。'
+    : '上傳含「座號、姓名」兩欄的 CSV，或只含姓名一欄的 CSV。單欄名單從 1 號開始。';
+  message('roster-help', formats + ' 只會更新有填姓名的座號，職務指派會保留。');
+  message('roster-form-error', '');
+  byId('paste-field').hidden = source !== 'paste';
+  byId('csv-field').hidden = source !== 'csv';
+  rosterDialog.showModal();
+  (source === 'paste' ? rosterText : rosterFile).focus();
 }
 
 byId('search').addEventListener('input', () => renderRoster());
 byId('roster-filter').addEventListener('change', () => renderRoster());
 byId('students').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-seat]');
-  if (button) openEditor(button.dataset.seat);
+  if (button) openEditor({ seat: button.dataset.seat });
 });
 byId('add-role').addEventListener('click', () => openEditor());
+byId('delete-role').addEventListener('click', () => showDeleteConfirmation(true));
 byId('cancel-edit').addEventListener('click', () => dialog.close());
 dialog.addEventListener('cancel', (event) => {
   if (saving) event.preventDefault();
+});
+byId('roles').addEventListener('click', (event) => {
+  const edit = event.target.closest('button[data-edit-role]');
+  if (!edit) return;
+  const role = listRoles(board).find(({ id }) => id === edit.dataset.editRole);
+  if (role) openEditor({ role });
+});
+
+byId('paste-roster').addEventListener('click', () => openRosterEditor('paste'));
+byId('import-roster').addEventListener('click', () => openRosterEditor('csv'));
+byId('cancel-roster').addEventListener('click', () => rosterDialog.close());
+rosterDialog.addEventListener('cancel', (event) => {
+  if (saveRoster.disabled) event.preventDefault();
+});
+byId('export-roster').addEventListener('click', () => {
+  if (!canEdit()) return;
+  const blob = new Blob([rosterCsv(board)], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = element('a');
+  link.href = url;
+  link.download = '班級職務分配表.csv';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+byId('roster-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (saveRoster.disabled) return;
+  const controls = rosterDialog.querySelectorAll('button, input, textarea');
+  controls.forEach((control) => { control.disabled = true; });
+  message('roster-form-error', '');
+  try {
+    let names;
+    if (rosterMode === 'paste') {
+      names = pastedNames(rosterText.value);
+    } else {
+      const file = rosterFile.files[0];
+      if (!file) throw new BoardInputError('請選擇要匯入的 CSV 檔案。');
+      if (file.size > maximumCsvBytes) throw new BoardInputError('CSV 檔案不得超過 128 KB。');
+      names = csvNames(await file.arrayBuffer());
+    }
+    if (!rosterDialog.open) return;
+    await saveChange((current) => {
+      for (const [seat, name] of names) setName(current, seat, name);
+    });
+    rosterDialog.close();
+    message('roster-feedback', '已更新 ' + names.size + ' 位學生的姓名。');
+  } catch (error) {
+    const detail = error instanceof BoardInputError ? error.message : '無法匯入名單，請再試一次。';
+    message('roster-form-error', detail);
+  } finally {
+    controls.forEach((control) => { control.disabled = false; });
+  }
 });
 
 document.querySelector('.category-tabs').addEventListener('click', (event) => {
@@ -231,8 +343,9 @@ byId('roles').addEventListener('change', async (event) => {
   const seat = select.value;
   try {
     await saveChange((current) => setAssignment(current, role, seat));
-  } catch {
-    message('operation-error', '職務分配儲存失敗，請再試一次。');
+  } catch (error) {
+    const detail = error instanceof BoardInputError ? error.message : '職務分配儲存失敗，請再試一次。';
+    message('operation-error', detail);
   }
   if (document.activeElement === document.body) byId(select.id)?.focus({ preventScroll: true });
 });
@@ -240,35 +353,40 @@ byId('roles').addEventListener('change', async (event) => {
 byId('edit-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const seat = editingSeat;
+  const role = editingRole;
+  const deleting = confirmingDeletion;
   const name = editName.value.trim();
-  if (!seat && !name) {
+  if (!deleting && !seat && !name) {
     message('form-error', '請輸入職務名稱。');
     editName.focus();
     return;
   }
 
   const category = byId('role-category').value;
-  const role = { id: 'custom-' + crypto.randomUUID(), name, category };
+  const newRole = !seat && !role ? { id: 'custom-' + crypto.randomUUID(), name, category } : null;
   const controls = dialog.querySelectorAll('button, input, select');
   controls.forEach((control) => { control.disabled = true; });
   message('form-error', '');
   try {
     await saveChange((current) => {
       if (seat) setName(current, seat, name);
-      else addRole(current, role);
+      else if (deleting) deleteRole(current, role.id);
+      else if (role) renameRole(current, role.id, name);
+      else addRole(current, newRole);
     });
     dialog.close();
     if (seat) byId('students').querySelector('[data-seat="' + seat + '"]')?.focus({ preventScroll: true });
+    else if (role && !deleting) byId('edit-role-' + role.id)?.focus({ preventScroll: true });
     else {
       selectCategory(category);
       byId('add-role').focus({ preventScroll: true });
     }
   } catch (error) {
-    const duplicate = error.message === '這個類別已經有同名職務。';
-    message('form-error', duplicate ? error.message : '儲存失敗，請再試一次。');
+    const detail = error instanceof BoardInputError ? error.message : '儲存失敗，請再試一次。';
+    message('form-error', detail);
   } finally {
     controls.forEach((control) => { control.disabled = false; });
-    if (dialog.open) editName.focus();
+    if (dialog.open) (deleting ? byId('cancel-edit') : editName).focus();
   }
 });
 
@@ -302,6 +420,8 @@ authButton.addEventListener('click', async () => {
 function showUser(account) {
   unwatch?.();
   if (dialog.open) dialog.close();
+  if (rosterDialog.open) rosterDialog.close();
+  message('roster-feedback', '');
   user = account;
   ready = false;
   board = emptyBoard();

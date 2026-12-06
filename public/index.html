@@ -57,6 +57,12 @@
           </label>
         </div>
       </div>
+      <div class="roster-actions" role="group" aria-label="名單批次操作">
+        <button id="paste-roster" class="button outlined" type="button" disabled>整班貼上</button>
+        <button id="import-roster" class="button outlined" type="button" disabled>匯入 CSV</button>
+        <button id="export-roster" class="button outlined" type="button" disabled>匯出 CSV</button>
+        <span id="roster-feedback" class="muted" role="status"></span>
+      </div>
       <div class="table-scroll" tabindex="0" role="region" aria-labelledby="roster-title">
         <table>
           <thead><tr><th scope="col">座號</th><th scope="col">學生姓名</th><th scope="col">班級幹部</th><th scope="col">小老師</th><th scope="col">操作</th></tr></thead>
@@ -93,13 +99,33 @@
           <option value="helpers">小老師</option>
         </select>
       </label>
-      <label><span id="field-label"></span>
+      <label id="name-field"><span id="field-label"></span>
         <input id="edit-name" type="text" maxlength="40" autocomplete="off" autofocus>
       </label>
+      <p id="delete-description" hidden></p>
       <p id="form-error" class="form-error" role="alert" hidden></p>
       <div class="dialog-actions">
+        <button id="delete-role" class="button danger-outline" type="button" hidden>刪除職務</button>
         <button id="cancel-edit" class="button outlined" type="button">取消</button>
         <button id="save-edit" class="button primary" type="submit">儲存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="roster-dialog" aria-labelledby="roster-dialog-title" aria-describedby="roster-help">
+    <form id="roster-form">
+      <h2 id="roster-dialog-title">整班貼上</h2>
+      <p id="roster-help" class="muted"></p>
+      <label id="paste-field">名單內容
+        <textarea id="roster-text" rows="7" placeholder="王小明&#10;陳小華"></textarea>
+      </label>
+      <label id="csv-field" hidden>CSV 檔案
+        <input id="roster-file" type="file" accept=".csv,text/csv">
+      </label>
+      <p id="roster-form-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="cancel-roster" class="button outlined" type="button">取消</button>
+        <button id="save-roster" class="button primary" type="submit">套用名單</button>
       </div>
     </form>
   </dialog>

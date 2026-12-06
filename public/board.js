@@ -10,25 +10,79 @@ export const categories = {
 };
 
 export const seats = Array.from({ length: 30 }, (_, index) => String(index + 1));
+export const nameLimit = 40;
+
+const defaultRoles = Object.entries(categories).flatMap(([category, { defaults: names }]) =>
+  names.map((name, index) => ({ id: category + '-' + (index + 1), name, category })),
+);
+const defaultRoleIds = new Set(defaultRoles.map(({ id }) => id));
+
+export class BoardInputError extends Error {}
 
 export function emptyBoard() {
   return { names: {}, assignments: {}, customRoles: [] };
 }
 
 export function listRoles(board) {
-  const defaults = Object.entries(categories).flatMap(([category, { defaults: names }]) =>
-    names.map((name, index) => ({ id: category + '-' + (index + 1), name, category })),
-  );
+  const changes = board.defaultRoleChanges || {};
+  const defaults = defaultRoles
+    .filter(({ id }) => changes[id] !== null)
+    .map((role) => ({ ...role, name: changes[role.id] ?? role.name }));
   return [...defaults, ...board.customRoles];
 }
 
-export function addRole(board, role) {
-  const normalize = (name) => name.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
-  const duplicate = listRoles(board).some(({ name, category }) =>
-    category === role.category && normalize(name) === normalize(role.name),
+function normalizeRoleName(name) {
+  return name.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+}
+
+function validateRoleName(board, role) {
+  const normalized = normalizeRoleName(role.name);
+  if (!normalized || role.name.length > nameLimit) {
+    throw new BoardInputError('請輸入 1 至 ' + nameLimit + ' 個字元的職務名稱。');
+  }
+  const duplicate = listRoles(board).some(({ id, name, category }) =>
+    id !== role.id && category === role.category && normalizeRoleName(name) === normalized,
   );
-  if (duplicate) throw new Error('這個類別已經有同名職務。');
+  if (duplicate) throw new BoardInputError('這個類別已經有同名職務。');
+}
+
+function requireRole(board, id) {
+  const role = listRoles(board).find((role) => role.id === id);
+  if (!role) throw new BoardInputError('這項職務已不存在，請重新選擇。');
+  return role;
+}
+
+export function addRole(board, role) {
+  validateRoleName(board, role);
   board.customRoles.push(role);
+}
+
+export function renameRole(board, id, name) {
+  const role = requireRole(board, id);
+  validateRoleName(board, { ...role, name });
+  if (defaultRoleIds.has(id)) {
+    (board.defaultRoleChanges ??= {})[id] = name;
+  } else {
+    board.customRoles = board.customRoles.map((role) => role.id === id ? { ...role, name } : role);
+  }
+}
+
+export function deleteRole(board, id) {
+  requireRole(board, id);
+  if (defaultRoleIds.has(id)) {
+    (board.defaultRoleChanges ??= {})[id] = null;
+  } else {
+    board.customRoles = board.customRoles.filter((role) => role.id !== id);
+  }
+  delete board.assignments[id];
+}
+
+export function groupAssignments(board, roles = listRoles(board)) {
+  const grouped = new Map(seats.map((seat) => [seat, { officers: [], helpers: [] }]));
+  for (const role of roles) {
+    grouped.get(board.assignments[role.id])?.[role.category].push(role.name);
+  }
+  return grouped;
 }
 
 export function setName(board, seat, name) {
@@ -37,6 +91,7 @@ export function setName(board, seat, name) {
 }
 
 export function setAssignment(board, role, seat) {
+  requireRole(board, role);
   if (seat) board.assignments[role] = seat;
   else delete board.assignments[role];
 }

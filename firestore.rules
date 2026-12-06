@@ -9,10 +9,12 @@ service cloud.firestore {
       function validBoard() {
         let board = request.resource.data;
         return board.keys().hasAll(['names', 'assignments', 'customRoles'])
-          && board.keys().hasOnly(['names', 'assignments', 'customRoles'])
+          && board.keys().hasOnly(['names', 'assignments', 'customRoles', 'defaultRoleChanges'])
           && board.names is map && board.names.size() <= 30
           && board.assignments is map
-          && board.customRoles is list;
+          && board.customRoles is list
+          && board.get('defaultRoleChanges', {}) is map
+          && board.get('defaultRoleChanges', {}).size() <= 40;
       }
 
       allow get: if isOwner();
