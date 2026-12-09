@@ -2,6 +2,13 @@
   "hosting": {
     "public": "public",
     "ignore": ["**/.*"],
+    "redirects": [
+      {
+        "source": "**",
+        "destination": "https://class-accounts-zoe-20261206.web.app/roles/",
+        "type": 302
+      }
+    ],
     "headers": [
       {
         "source": "**",

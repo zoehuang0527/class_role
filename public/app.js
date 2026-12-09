@@ -1,6 +1,6 @@
 import {
   addRole, BoardInputError, categories, deleteRole, emptyBoard, groupAssignments,
-  listRoles, renameRole, seats, setAssignment, setName,
+  listRoles, orderSeats, renameRole, rosterNameLimit, setAssignment, setName,
 } from './board.js';
 import { connectFirebase } from './firebase.js';
 import { csvNames, maximumCsvBytes, pastedNames, rosterCsv } from './roster-csv.js';
@@ -16,6 +16,13 @@ const rosterText = byId('roster-text');
 const saveRoster = byId('save-roster');
 
 let board = emptyBoard();
+let roster = {};
+let visible = false;
+let admin = false;
+let policy;
+let application;
+let boardLoaded = false;
+let rosterLoaded = false;
 let activeCategory = 'officers';
 let editingSeat = null;
 let editingRole = null;
@@ -24,7 +31,9 @@ let rosterMode;
 let mode = 'connecting';
 let firebase;
 let user;
-let unwatch;
+let stopIdentity = () => {};
+let stopBoard;
+let stopRoster;
 let ready = false;
 let saving = false;
 let signing = false;
@@ -43,7 +52,7 @@ function message(id, text) {
 }
 
 function canEdit() {
-  return ready && !saving && !signing;
+  return ready && admin && !saving && !signing;
 }
 
 function updateControls() {
@@ -52,27 +61,24 @@ function updateControls() {
   for (const control of document.querySelectorAll(editControls)) {
     control.disabled = disabled;
   }
-  byId('export-roster').disabled = disabled;
   authButton.disabled = signing || saving;
 }
 
 function studentLabel(seat) {
-  return board.names[seat] ? seat + ' 號 · ' + board.names[seat] : seat + ' 號';
+  return roster[seat] ? seat + ' 號 · ' + roster[seat] : seat + ' 號';
 }
 
 function renderRoster(roles = listRoles(board)) {
   const search = byId('search').value.trim().normalize('NFKC').toLowerCase();
   const filter = byId('roster-filter').value;
-  const grouped = groupAssignments(board, roles);
+  const seats = orderSeats(Object.keys(roster));
+  const grouped = groupAssignments(board, seats, roles);
 
   const rows = [];
-  let assigned = 0;
-
   for (const seat of seats) {
     const groups = grouped.get(seat);
     const hasRole = Boolean(groups.officers.length || groups.helpers.length);
-    if (hasRole) assigned += 1;
-    const name = board.names[seat];
+    const name = roster[seat];
     const matches = studentLabel(seat).normalize('NFKC').toLowerCase().includes(search);
     if (!matches || (filter === 'assigned' && !hasRole) || (filter === 'open' && hasRole)) continue;
 
@@ -92,18 +98,19 @@ function renderRoster(roles = listRoles(board)) {
     }
 
     const actions = element('td');
-    const edit = element('button', 'text-button', '編輯姓名');
-    edit.type = 'button';
-    edit.dataset.seat = seat;
-    edit.disabled = !canEdit();
-    edit.setAttribute('aria-label', '編輯 ' + studentLabel(seat) + '的姓名');
-    actions.append(edit);
+    if (!name || mode === 'local') {
+      const edit = element('button', 'text-button', name ? '編輯姓名' : '登錄姓名');
+      edit.type = 'button';
+      edit.dataset.seat = seat;
+      edit.disabled = !canEdit();
+      edit.setAttribute('aria-label', edit.textContent + ' ' + studentLabel(seat));
+      actions.append(edit);
+    }
     row.append(actions);
     rows.push(row);
   }
 
   byId('roster-count').textContent = '顯示 ' + rows.length + ' 位，共 ' + seats.length + ' 位學生';
-  byId('assigned-students').textContent = assigned;
   if (!rows.length) {
     const row = element('tr');
     const cell = element('td', 'empty', '找不到符合條件的學生。');
@@ -115,10 +122,15 @@ function renderRoster(roles = listRoles(board)) {
 }
 
 function renderRoles(roles) {
-  byId('open-roles').textContent = roles.filter((role) => !board.assignments[role.id]).length;
+  const seats = orderSeats(Object.keys(roster));
+  const assignedSeat = ({ id }) => {
+    const seat = board.assignments[id];
+    return seat && (!admin || Object.hasOwn(roster, seat)) ? seat : '';
+  };
+  byId('open-roles').textContent = roles.filter((role) => !assignedSeat(role)).length;
   for (const category of Object.keys(categories)) {
     const group = roles.filter((role) => role.category === category);
-    const completed = group.filter((role) => board.assignments[role.id]).length;
+    const completed = group.filter(assignedSeat).length;
     byId(category + '-count').textContent = completed + ' / ' + group.length;
   }
 
@@ -129,6 +141,12 @@ function renderRoles(roles) {
   }
   byId('roles').replaceChildren(...visibleRoles.map((role) => {
     const item = element('div', 'role-item');
+    const seat = assignedSeat(role);
+    item.classList.toggle('is-assigned', Boolean(seat));
+    if (!admin) {
+      item.append(element('span', 'role-name', role.name), element('span', 'muted', seat ? studentLabel(seat) : '未分配'));
+      return item;
+    }
     const label = element('label', 'role-name', role.name);
     label.htmlFor = 'role-' + role.id;
     const select = element('select');
@@ -136,8 +154,7 @@ function renderRoles(roles) {
     select.dataset.role = role.id;
     select.disabled = !canEdit();
     select.append(new Option('未分配', ''), ...seats.map((seat) => new Option(studentLabel(seat), seat)));
-    select.value = board.assignments[role.id] || '';
-    item.classList.toggle('is-assigned', Boolean(select.value));
+    select.value = seat;
     const edit = element('button', 'text-button', '編輯');
     edit.type = 'button';
     edit.id = 'edit-role-' + role.id;
@@ -151,9 +168,28 @@ function renderRoles(roles) {
 
 function render() {
   const focus = document.activeElement;
-  const roles = listRoles(board);
-  renderRoster(roles);
-  renderRoles(roles);
+  const showBoard = visible && boardLoaded && (!admin || rosterLoaded);
+  byId('board-content').hidden = !showBoard;
+  byId('roster-panel').hidden = !admin;
+  byId('student-metric').hidden = !admin;
+  byId('summary').hidden = !showBoard;
+  byId('jump-to-roles').hidden = !showBoard;
+  byId('add-role').hidden = !admin;
+  byId('assignment-help').textContent = admin
+    ? '為每項職務選擇學生。選擇「未分配」即可取消指派。'
+    : '依職務查看分配結果。';
+  if (showBoard) {
+    const roles = listRoles(board);
+    if (admin) renderRoster(roles);
+    byId('student-count').textContent = Object.keys(roster).length;
+    const assigned = roles.map(({ id }) => board.assignments[id])
+      .filter((seat) => seat && (!admin || Object.hasOwn(roster, seat)));
+    byId('assigned-students').textContent = new Set(assigned).size;
+    renderRoles(roles);
+  } else {
+    byId('students').replaceChildren();
+    byId('roles').replaceChildren();
+  }
   updateControls();
 
   if (focus?.dataset.role || focus?.dataset.editRole) byId(focus.id)?.focus({ preventScroll: true });
@@ -180,7 +216,7 @@ function readLocalBoard() {
   return saved ? JSON.parse(saved) : emptyBoard();
 }
 
-async function saveChange(change) {
+async function persist(operation) {
   if (!canEdit()) throw new Error('目前無法編輯。');
   saving = true;
   updateControls();
@@ -190,19 +226,58 @@ async function saveChange(change) {
   status.textContent = '儲存中…';
 
   try {
-    if (mode === 'local') {
-      const next = readLocalBoard();
-      change(next);
-      localStorage.setItem(localKey, JSON.stringify(next));
-      board = next;
-    } else {
-      await firebase.save(user.uid, emptyBoard, change);
-    }
+    await operation();
   } finally {
     saving = false;
     if (status.textContent === '儲存中…') status.textContent = previousStatus;
     render();
   }
+}
+
+const demoSeats = Array.from({ length: 36 }, (_, index) => String(index + 1));
+
+function updateLocalBoard(change) {
+  const next = readLocalBoard();
+  change(next);
+  localStorage.setItem(localKey, JSON.stringify(next));
+  board = next;
+  roster = Object.fromEntries(demoSeats.map((seat) => [seat, next.names?.[seat] || '']));
+}
+
+function saveChange(change, seat) {
+  return persist(async () => {
+    if (mode === 'local') updateLocalBoard(change);
+    else {
+      try {
+        await firebase.saveBoard(emptyBoard, change, seat);
+      } catch (error) {
+        if (error.message === 'roster-seat-missing') throw new BoardInputError('這個座號已不在班級名冊中。');
+        throw error;
+      }
+    }
+  });
+}
+
+function saveRosterNames(names) {
+  return persist(async () => {
+    if (mode === 'local') {
+      updateLocalBoard((current) => {
+        current.names ??= {};
+        for (const [seat, name] of names) setName(current, seat, name);
+      });
+      return;
+    }
+
+    const updates = new Map();
+    for (const [seat, name] of names) {
+      if (!Object.hasOwn(roster, seat)) throw new BoardInputError('座號 ' + seat + ' 已不在班級名冊中。');
+      if (!name) throw new BoardInputError('請輸入學生姓名。');
+      if (roster[seat] === name) continue;
+      if (roster[seat]) throw new BoardInputError('座號 ' + seat + ' 已登錄姓名，請先核對權限中心的名冊。');
+      updates.set(seat, name);
+    }
+    if (updates.size) await firebase.saveNames(updates);
+  });
 }
 
 function showDeleteConfirmation(confirming) {
@@ -233,7 +308,9 @@ function openEditor({ seat = null, role = null } = {}) {
   byId('field-label').textContent = seat ? '學生姓名' : '職務名稱';
   byId('category-field').hidden = Boolean(seat || role);
   byId('role-category').value = activeCategory;
-  editName.value = seat ? board.names[seat] || '' : role?.name || '';
+  editName.value = seat ? roster[seat] || '' : role?.name || '';
+  editName.maxLength = seat ? rosterNameLimit : 40;
+  editName.required = !seat || mode === 'cloud';
   editName.placeholder = seat ? '輸入學生姓名' : '例如「攝影」';
   dialog.showModal();
   editName.focus();
@@ -245,9 +322,10 @@ function openRosterEditor(source) {
   byId('roster-form').reset();
   byId('roster-dialog-title').textContent = source === 'paste' ? '整班貼上' : '匯入 CSV';
   const formats = source === 'paste'
-    ? '每行一個姓名，從 1 號開始。也可以從試算表貼上「座號、姓名」兩欄。'
-    : '上傳含「座號、姓名」兩欄的 CSV，或只含姓名一欄的 CSV。單欄名單從 1 號開始。';
-  message('roster-help', formats + ' 只會更新有填姓名的座號，職務指派會保留。');
+    ? '每行一個姓名，依名冊座號排列。也可以從試算表貼上「座號、姓名」兩欄。'
+    : '上傳含「座號、姓名」兩欄的 CSV，或只含姓名一欄的 CSV。';
+  const details = mode === 'cloud' ? ' 可登錄權限中心尚未填寫的姓名。' : ' 只更新有填姓名的座號。';
+  message('roster-help', formats + details);
   message('roster-form-error', '');
   byId('paste-field').hidden = source !== 'paste';
   byId('csv-field').hidden = source !== 'csv';
@@ -282,7 +360,7 @@ rosterDialog.addEventListener('cancel', (event) => {
 });
 byId('export-roster').addEventListener('click', () => {
   if (!canEdit()) return;
-  const blob = new Blob([rosterCsv(board)], { type: 'text/csv;charset=utf-8' });
+  const blob = new Blob([rosterCsv(board, roster)], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = element('a');
   link.href = url;
@@ -301,18 +379,17 @@ byId('roster-form').addEventListener('submit', async (event) => {
   message('roster-form-error', '');
   try {
     let names;
+    const seats = orderSeats(Object.keys(roster));
     if (rosterMode === 'paste') {
-      names = pastedNames(rosterText.value);
+      names = pastedNames(rosterText.value, seats);
     } else {
       const file = rosterFile.files[0];
       if (!file) throw new BoardInputError('請選擇要匯入的 CSV 檔案。');
       if (file.size > maximumCsvBytes) throw new BoardInputError('CSV 檔案不得超過 128 KB。');
-      names = csvNames(await file.arrayBuffer());
+      names = csvNames(await file.arrayBuffer(), seats);
     }
     if (!rosterDialog.open) return;
-    await saveChange((current) => {
-      for (const [seat, name] of names) setName(current, seat, name);
-    });
+    await saveRosterNames(names);
     rosterDialog.close();
     message('roster-feedback', '已更新 ' + names.size + ' 位學生的姓名。');
   } catch (error) {
@@ -342,7 +419,7 @@ byId('roles').addEventListener('change', async (event) => {
   const { role } = select.dataset;
   const seat = select.value;
   try {
-    await saveChange((current) => setAssignment(current, role, seat));
+    await saveChange((current) => setAssignment(current, role, seat), seat);
   } catch (error) {
     const detail = error instanceof BoardInputError ? error.message : '職務分配儲存失敗，請再試一次。';
     message('operation-error', detail);
@@ -368,12 +445,14 @@ byId('edit-form').addEventListener('submit', async (event) => {
   controls.forEach((control) => { control.disabled = true; });
   message('form-error', '');
   try {
-    await saveChange((current) => {
-      if (seat) setName(current, seat, name);
-      else if (deleting) deleteRole(current, role.id);
-      else if (role) renameRole(current, role.id, name);
-      else addRole(current, newRole);
-    });
+    if (seat) await saveRosterNames(new Map([[seat, name]]));
+    else {
+      await saveChange((current) => {
+        if (deleting) deleteRole(current, role.id);
+        else if (role) renameRole(current, role.id, name);
+        else addRole(current, newRole);
+      });
+    }
     dialog.close();
     if (seat) byId('students').querySelector('[data-seat="' + seat + '"]')?.focus({ preventScroll: true });
     else if (role && !deleting) byId('edit-role-' + role.id)?.focus({ preventScroll: true });
@@ -393,6 +472,7 @@ byId('edit-form').addEventListener('submit', async (event) => {
 window.addEventListener('storage', (event) => {
   if (mode !== 'local' || (event.key !== localKey && event.key !== null)) return;
   board = readLocalBoard();
+  roster = Object.fromEntries(demoSeats.map((seat) => [seat, board.names?.[seat] || '']));
   render();
 });
 
@@ -417,37 +497,139 @@ authButton.addEventListener('click', async () => {
   }
 });
 
-function showUser(account) {
-  unwatch?.();
-  if (dialog.open) dialog.close();
+let adminKnown = false;
+let session = 0;
+let boardProblem = false;
+let rosterProblem = false;
+
+function clearRoster() {
+  stopRoster?.();
+  stopRoster = undefined;
+  rosterLoaded = false;
+  rosterProblem = false;
+  roster = {};
+  byId('students').replaceChildren();
   if (rosterDialog.open) rosterDialog.close();
+  if (dialog.open) dialog.close();
   message('roster-feedback', '');
-  user = account;
-  ready = false;
+}
+
+function clearBoard() {
+  stopBoard?.();
+  stopBoard = undefined;
+  boardLoaded = false;
+  boardProblem = false;
   board = emptyBoard();
+  clearRoster();
+}
+
+function refreshStatus() {
   const status = byId('connection-status');
+  const identity = admin ? '管理員' : !user ? '訪客' : ({ parent: '家長', student: '學生' })[application?.role] || '已登入';
+  ready = visible && boardLoaded && (!admin || rosterLoaded);
+  if (boardProblem || rosterProblem) {
+    status.textContent = '無法讀取';
+    message('notice', '無法讀取班級資料，請重新整理後再試。');
+  } else if (ready) {
+    status.textContent = identity;
+    message('notice', '');
+  } else if (policy === undefined || !adminKnown || (user && !admin && application === undefined) || visible) {
+    status.textContent = '載入中';
+    message('notice', '正在確認班級資料與觀看權限。');
+  } else {
+    status.textContent = identity;
+    let detail = '班級權限中心尚未對這個身分開放職務表。';
+    if (user && !application) detail = '請先到班級權限中心申請學生或家長身分。';
+    else if (user && application.status !== 'approved') detail = '這個帳號尚未取得核准，請到班級權限中心確認狀態。';
+    message('notice', detail);
+  }
+  render();
+}
+
+function reconcileAccess() {
+  const hasIdentity = user !== undefined && adminKnown;
+  const guestAllowed = user === null && policy?.guest?.role === true;
+  const approvedRole = user && application?.status === 'approved' && ['parent', 'student'].includes(application.role);
+  const roleAllowed = approvedRole && policy?.[application.role]?.role === true;
+  visible = Boolean(hasIdentity && (admin || guestAllowed || roleAllowed));
+
+  if (!visible) clearBoard();
+  else {
+    const current = session;
+    if (!stopBoard) {
+      stopBoard = firebase.watchBoard((saved) => {
+        if (current !== session || !visible) return;
+        board = saved || emptyBoard();
+        boardLoaded = true;
+        boardProblem = false;
+        refreshStatus();
+      }, () => {
+        if (current !== session || !visible) return;
+        board = emptyBoard();
+        boardLoaded = false;
+        boardProblem = true;
+        refreshStatus();
+      });
+    }
+    if (!admin) clearRoster();
+    else if (!stopRoster) {
+      stopRoster = firebase.watchRoster((names) => {
+        if (current !== session || !admin) return;
+        roster = names;
+        rosterLoaded = true;
+        rosterProblem = false;
+        refreshStatus();
+      }, () => {
+        if (current !== session || !admin) return;
+        clearRoster();
+        rosterProblem = true;
+        refreshStatus();
+      });
+    }
+  }
+  refreshStatus();
+}
+
+function showUser(account) {
+  const current = ++session;
+  stopIdentity();
+  clearBoard();
+  user = account;
+  admin = false;
+  adminKnown = !account;
+  application = account ? undefined : null;
   authButton.hidden = false;
   authButton.textContent = account ? '登出' : '以 Google 登入';
-  status.textContent = account ? '載入雲端資料…' : '尚未登入';
-  message('notice', account ? '' : '請使用 Google 帳號登入，即可編輯並同步這份分配表。');
-  render();
+  reconcileAccess();
   if (!account) return;
+  if (!account.email || !account.emailVerified) {
+    adminKnown = true;
+    application = null;
+    reconcileAccess();
+    return;
+  }
 
-  unwatch = firebase.watch(account.uid, (snapshot) => {
-    if (user?.uid !== account.uid) return;
-    if (snapshot.exists() || !snapshot.metadata.fromCache) {
-      board = snapshot.exists() ? snapshot.data() : emptyBoard();
-    }
-    ready = !snapshot.metadata.fromCache;
-    status.textContent = ready ? '雲端同步' : '等待連線';
-    message('notice', ready ? '' : '正在等待 Firebase 連線。連線後即可編輯。');
-    render();
+  const stopAdmin = firebase.watchAdmin(account.email, (value) => {
+    if (current !== session) return;
+    admin = value;
+    adminKnown = true;
+    reconcileAccess();
   }, () => {
-    ready = false;
-    status.textContent = '無法連線';
-    message('notice', '無法讀取 Firebase 資料，請確認 Firestore 已啟用並部署存取規則。');
-    render();
+    if (current !== session) return;
+    admin = false;
+    adminKnown = true;
+    reconcileAccess();
   });
+  const stopApplication = firebase.watchApplication(account.uid, (value) => {
+    if (current !== session) return;
+    application = value;
+    reconcileAccess();
+  }, () => {
+    if (current !== session) return;
+    application = null;
+    reconcileAccess();
+  });
+  stopIdentity = () => { stopAdmin(); stopApplication(); };
 }
 
 async function start() {
@@ -458,19 +640,32 @@ async function start() {
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
     if (response.status === 404 && local) {
       board = readLocalBoard();
+      roster = Object.fromEntries(demoSeats.map((seat) => [seat, board.names?.[seat] || '']));
       mode = 'local';
-      ready = true;
-      status.textContent = '本機儲存';
+      admin = visible = ready = boardLoaded = rosterLoaded = true;
+      status.textContent = '本機示範';
+      byId('accounts-link').hidden = true;
+      byId('roster-source').textContent = '依座號查看姓名和目前擔任的職務。';
       message('notice', '本機預覽。變更會保留在這個瀏覽器。');
       render();
       return;
     }
     if (!response.ok) throw new Error('Firebase configuration unavailable');
     const config = await response.json();
-    if (!config.projectId || !config.apiKey || !config.authDomain) throw new Error('Incomplete Firebase configuration');
+    if (config.projectId !== 'class-accounts-zoe-20261206' || !config.apiKey || !config.authDomain) {
+      throw new Error('Class Accounts Firebase configuration unavailable');
+    }
 
     firebase = await connectFirebase(config);
     mode = 'cloud';
+    firebase.watchPolicy((value) => {
+      policy = value;
+      reconcileAccess();
+    }, () => {
+      policy = undefined;
+      reconcileAccess();
+      if (!admin) message('notice', '暫時無法確認班級觀看權限，請重新整理後再試。');
+    });
     firebase.onUser(showUser, () => {
       status.textContent = '登入服務無法連線';
       message('notice', '無法載入 Firebase 登入服務，請重新整理後再試。');

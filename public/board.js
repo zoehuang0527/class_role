@@ -9,8 +9,8 @@ export const categories = {
   },
 };
 
-export const seats = Array.from({ length: 30 }, (_, index) => String(index + 1));
-export const nameLimit = 40;
+export const rosterNameLimit = 60;
+const roleNameLimit = 40;
 
 const defaultRoles = Object.entries(categories).flatMap(([category, { defaults: names }]) =>
   names.map((name, index) => ({ id: category + '-' + (index + 1), name, category })),
@@ -20,7 +20,11 @@ const defaultRoleIds = new Set(defaultRoles.map(({ id }) => id));
 export class BoardInputError extends Error {}
 
 export function emptyBoard() {
-  return { names: {}, assignments: {}, customRoles: [] };
+  return { assignments: {}, customRoles: [] };
+}
+
+export function orderSeats(seats) {
+  return [...seats].sort((first, second) => Number(first) - Number(second));
 }
 
 export function listRoles(board) {
@@ -37,8 +41,8 @@ function normalizeRoleName(name) {
 
 function validateRoleName(board, role) {
   const normalized = normalizeRoleName(role.name);
-  if (!normalized || role.name.length > nameLimit) {
-    throw new BoardInputError('請輸入 1 至 ' + nameLimit + ' 個字元的職務名稱。');
+  if (!normalized || role.name.length > roleNameLimit) {
+    throw new BoardInputError('請輸入 1 至 ' + roleNameLimit + ' 個字元的職務名稱。');
   }
   const duplicate = listRoles(board).some(({ id, name, category }) =>
     id !== role.id && category === role.category && normalizeRoleName(name) === normalized,
@@ -77,7 +81,7 @@ export function deleteRole(board, id) {
   delete board.assignments[id];
 }
 
-export function groupAssignments(board, roles = listRoles(board)) {
+export function groupAssignments(board, seats, roles = listRoles(board)) {
   const grouped = new Map(seats.map((seat) => [seat, { officers: [], helpers: [] }]));
   for (const role of roles) {
     grouped.get(board.assignments[role.id])?.[role.category].push(role.name);

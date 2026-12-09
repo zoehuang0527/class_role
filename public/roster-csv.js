@@ -1,4 +1,4 @@
-import { BoardInputError, groupAssignments, nameLimit, seats } from './board.js';
+import { BoardInputError, groupAssignments, orderSeats, rosterNameLimit } from './board.js';
 
 const seatHeaders = ['座號', 'seat', 'seatnumber', 'number'];
 const nameHeaders = ['姓名', '學生姓名', 'name', 'studentname'];
@@ -30,7 +30,7 @@ function headerKey(value) {
   return value.normalize('NFKC').toLowerCase().replace(/[\s_-]+/g, '');
 }
 
-function readNames(rows) {
+function readNames(rows, seats) {
   const first = rows.findIndex((row) => row.some((value) => value.trim()));
   if (first === -1) throw new BoardInputError('找不到可以匯入的學生姓名。');
 
@@ -54,13 +54,13 @@ function readNames(rows) {
     if (!name) continue;
 
     const enteredSeat = seatColumn === -1
-      ? String(index + 1)
+      ? seats[index] || ''
       : (row[seatColumn] || '').trim().normalize('NFKC').replace(/\s*號$/u, '');
     const seat = /^\d+$/.test(enteredSeat) ? String(Number(enteredSeat)) : '';
-    if (!seats.includes(seat)) throw new BoardInputError(record + '的座號須為 1 至 ' + seats.length + '。');
+    if (!seats.includes(seat)) throw new BoardInputError(record + '的座號不在班級名冊中。');
     if (names.has(seat)) throw new BoardInputError('座號 ' + seat + ' 出現多次，請確認名單。');
-    if (name.length > nameLimit || /[\r\n\t]/.test(name)) {
-      throw new BoardInputError(record + '的姓名須為單行，且最多 ' + nameLimit + ' 個字元。');
+    if (name.length > rosterNameLimit || /[\r\n\t]/.test(name)) {
+      throw new BoardInputError(record + '的姓名須為單行，且最多 ' + rosterNameLimit + ' 個字元。');
     }
     names.set(seat, name);
   }
@@ -68,12 +68,12 @@ function readNames(rows) {
   return names;
 }
 
-export function pastedNames(text) {
+export function pastedNames(text, seats) {
   const rows = text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/).map((line) => line.split('\t'));
-  return readNames(rows);
+  return readNames(rows, seats);
 }
 
-export function csvNames(buffer) {
+export function csvNames(buffer, seats) {
   let text;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
@@ -84,7 +84,7 @@ export function csvNames(buffer) {
       throw new BoardInputError('無法讀取編碼。請將檔案另存為 UTF-8 CSV。');
     }
   }
-  return readNames(parseCsv(text.replace(/^\uFEFF/, '')));
+  return readNames(parseCsv(text.replace(/^\uFEFF/, '')), seats);
 }
 
 function escapeCell(value) {
@@ -93,13 +93,14 @@ function escapeCell(value) {
   return '"' + safeValue.replace(/"/g, '""') + '"';
 }
 
-export function rosterCsv(board) {
-  const grouped = groupAssignments(board);
+export function rosterCsv(board, roster) {
+  const seats = orderSeats(Object.keys(roster));
+  const grouped = groupAssignments(board, seats);
   const rows = [
     ['座號', '學生姓名', '班級幹部', '小老師'],
     ...seats.map((seat) => {
       const { officers, helpers } = grouped.get(seat);
-      return [seat, board.names[seat] || '', officers.join('、'), helpers.join('、')];
+      return [seat, roster[seat] || '', officers.join('、'), helpers.join('、')];
     }),
   ];
   return '\uFEFF' + rows.map((row) => row.map(escapeCell).join(',')).join('\r\n') + '\r\n';

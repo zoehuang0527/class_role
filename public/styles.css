@@ -47,6 +47,7 @@ a { color: inherit; }
   white-space: nowrap;
   font-size: .875rem;
   font-weight: 700;
+  text-decoration: none;
 }
 .outlined { background: var(--paper); color: var(--green); border-color: var(--line); }
 .outlined:hover:not(:disabled) { background: #edf5ed; }
@@ -230,6 +231,7 @@ dialog label { display: grid; gap: 7px; margin: 12px 0; font-size: .9375rem; fon
 }
 @media (max-width: 520px) {
   .brand { font-size: .875rem; gap: 8px; }
+  .header-inner { flex-wrap: wrap; padding-block: 8px; }
   .header-actions { gap: 6px; }
   .header-actions .button { padding: 7px; }
   .roster-tools { width: 100%; }

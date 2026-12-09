@@ -15,6 +15,7 @@
     <div class="shell header-inner">
       <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"></span>班級職務分配表</a>
       <div class="header-actions">
+        <a id="accounts-link" class="button outlined" href="/">班級權限中心</a>
         <span id="connection-status" class="connection-status" role="status">載入中</span>
         <button id="auth-button" class="button outlined" type="button" hidden>以 Google 登入</button>
       </div>
@@ -26,23 +27,24 @@
       <div>
         <h1 id="page-title">班級職務分配表</h1>
         <p>查看每位學生的職務，分配班級幹部與小老師。</p>
-        <a class="jump-link" href="#assign">前往職務分配 <span aria-hidden="true">↓</span></a>
+        <a id="jump-to-roles" class="jump-link" href="#assign" hidden>前往職務分配 <span aria-hidden="true">↓</span></a>
       </div>
-      <dl class="metrics">
-        <div><dt>學生人數</dt><dd id="student-count">30</dd></div>
-        <div><dt>已有職務</dt><dd id="assigned-students">0</dd></div>
-        <div><dt>待分配職務</dt><dd id="open-roles">40</dd></div>
+      <dl id="summary" class="metrics" hidden>
+        <div id="student-metric"><dt>學生人數</dt><dd id="student-count"></dd></div>
+        <div><dt>已有職務</dt><dd id="assigned-students"></dd></div>
+        <div><dt>待分配職務</dt><dd id="open-roles"></dd></div>
       </dl>
     </section>
 
     <p id="notice" class="notice" role="status" hidden></p>
     <p id="operation-error" class="notice error" role="alert" hidden></p>
 
-    <section class="panel" aria-labelledby="roster-title">
+    <div id="board-content" hidden>
+    <section id="roster-panel" class="panel" aria-labelledby="roster-title">
       <div class="panel-header">
         <div>
           <h2 id="roster-title">學生總表</h2>
-          <p>依座號查看姓名和目前擔任的職務。</p>
+          <p id="roster-source">名冊與姓名即時來自班級權限中心。</p>
         </div>
         <div class="roster-tools">
           <label class="search-box"><span class="search-icon" aria-hidden="true"></span>
@@ -76,7 +78,7 @@
       <div class="panel-header">
         <div>
           <h2 id="assign-title">職務分配</h2>
-          <p>為每項職務選擇學生。選擇「未分配」即可取消指派。</p>
+          <p id="assignment-help">為每項職務選擇學生。選擇「未分配」即可取消指派。</p>
         </div>
         <button id="add-role" class="button primary" type="button">＋ 新增職務</button>
       </div>
@@ -88,6 +90,7 @@
         <div id="roles" class="roles"></div>
       </div>
     </section>
+    </div>
   </main>
 
   <dialog id="edit-dialog" aria-labelledby="dialog-title">
